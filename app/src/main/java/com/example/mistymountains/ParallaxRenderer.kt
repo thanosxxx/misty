@@ -22,7 +22,6 @@ class ParallaxRenderer(context: Context) {
     var targetOffset = 0f
     private var currentOffset = 0f
 
-    // Precomputed layout rectangles per screen size
     private var lastW = -1
     private var lastH = -1
     private var bgRect = RectF()
@@ -47,9 +46,10 @@ class ParallaxRenderer(context: Context) {
         lastW = width
         lastH = height
 
-        bgMaxShift = width * 0.14f
-        midMaxShift = width * 0.32f
-        fgMaxShift = width * 0.55f
+        // Wide panorama travel so swiping on tall Galaxy screens visibly pans across the artwork
+        bgMaxShift = width * 0.36f
+        midMaxShift = width * 0.78f
+        fgMaxShift = width * 1.28f
 
         bgRect = computeBaseRect(bgBitmap, width, height, 1.0f, 0.0f, bgMaxShift)
         midRect = computeBaseRect(midBitmap, width, height, 0.62f, 0.09f, midMaxShift)
@@ -66,7 +66,7 @@ class ParallaxRenderer(context: Context) {
     ): RectF {
         val targetH = screenH * scaleHeightRatio
         val aspect = bmp.width.toFloat() / bmp.height.toFloat()
-        val minRequiredW = screenW + (parallaxMaxPx * 2.2f)
+        val minRequiredW = screenW + (parallaxMaxPx * 2.15f)
         var targetW = targetH * aspect
         var finalH = targetH
         if (targetW < minRequiredW) {
@@ -79,25 +79,21 @@ class ParallaxRenderer(context: Context) {
         return RectF(centerX, drawTop, centerX + targetW, drawBottom)
     }
 
-    /**
-     * Advances interpolation and draws all 3 layers.
-     * Returns true if still animating (needs another frame), false if settled.
-     */
     fun draw(canvas: Canvas, width: Int, height: Int, autoDrift: Boolean): Boolean {
         if (width <= 0 || height <= 0) return false
         updateGeometry(width, height)
 
         val desired = if (autoDrift) {
             val elapsedSec = (System.currentTimeMillis() - startTime) / 1000.0
-            sin(elapsedSec * 0.22).toFloat() * 0.75f
+            sin(elapsedSec * 0.22).toFloat() * 0.85f
         } else {
             targetOffset.coerceIn(-1f, 1f)
         }
 
-        // Smooth exponential damping for silky glide without step jitter
+        // Smooth glide interpolation
         val diff = desired - currentOffset
         if (abs(diff) > 0.0005f) {
-            currentOffset += diff * 0.14f
+            currentOffset += diff * 0.12f
         } else {
             currentOffset = desired
         }
@@ -105,13 +101,13 @@ class ParallaxRenderer(context: Context) {
         // 1. Background Sky & Distant Snow Peaks
         drawShifted(canvas, bgBitmap, bgRect, -currentOffset * bgMaxShift)
 
-        // 2. Middle Layer: Lonely Mountain Peak & Mist (shadow pre-baked)
+        // 2. Middle Layer: Lonely Mountain Peak & Mist
         drawShifted(canvas, midBitmap, midRect, -currentOffset * midMaxShift)
 
         // Warm parchment earth strip at bottom
         canvas.drawRect(0f, height * 0.91f, width.toFloat(), height.toFloat(), groundFillPaint)
 
-        // 3. Foreground Layer: Pine Trees & Cobblestone Path (shadow pre-baked)
+        // 3. Foreground Layer: Pine Trees & Cobblestone Path
         drawShifted(canvas, fgBitmap, fgRect, -currentOffset * fgMaxShift)
 
         return autoDrift || abs(desired - currentOffset) > 0.0005f

@@ -20,7 +20,6 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        // Interactive swipe-controlled preview inside the app (autoDrift = false so you can test swiping!)
         val preview = ParallaxView(this, autoDrift = false)
         root.addView(preview)
 

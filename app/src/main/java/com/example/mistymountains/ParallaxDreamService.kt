@@ -37,7 +37,7 @@ class ParallaxView(context: Context, private val autoDrift: Boolean) : View(cont
                 val w = width.takeIf { it > 0 } ?: 1080
                 val dx = event.x - lastX
                 lastX = event.x
-                manualOffset = (manualOffset - (dx / (w * 0.65f))).coerceIn(-1f, 1f)
+                manualOffset = (manualOffset - (dx / (w * 0.55f))).coerceIn(-1f, 1f)
                 renderer.targetOffset = manualOffset
                 postInvalidateOnAnimation()
             }

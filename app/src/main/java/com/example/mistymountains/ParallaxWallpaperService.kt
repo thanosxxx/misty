@@ -5,6 +5,7 @@ import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceHolder
+import kotlin.math.abs
 
 class ParallaxWallpaperService : WallpaperService() {
 
@@ -16,10 +17,13 @@ class ParallaxWallpaperService : WallpaperService() {
         private var visible = false
         private var frameScheduled = false
 
-        // Direct touch swipe tracking (works even on 1-page launchers)
-        private var lastTouchX = 0f
-        private var touchSwipeOffset = 0f
-        private var hasLauncherPages = false
+        // Samsung One UI swipe-step & drag tracking
+        private var downX = 0f
+        private var downY = 0f
+        private var lastX = 0f
+        private var gestureCommitted = false
+        private var swipeOffset = 0f
+        private var lastValidLauncherOffset = 0.5f
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
@@ -47,30 +51,61 @@ class ParallaxWallpaperService : WallpaperService() {
             xOffsetStep: Float, yOffsetStep: Float,
             xPixelOffset: Int, yPixelOffset: Int
         ) {
-            // xOffsetStep > 0 means launcher has multiple home pages
-            if (xOffsetStep > 0f && xOffsetStep < 1f) {
-                hasLauncherPages = true
-                renderer?.targetOffset = (xOffset - 0.5f) * 2f
+            // Only use launcher xOffset if it actually changes away from Samsung's static 0.5 lock
+            if (abs(xOffset - lastValidLauncherOffset) > 0.01f && xOffsetStep > 0f && xOffsetStep < 1f) {
+                lastValidLauncherOffset = xOffset
+                swipeOffset = ((xOffset - 0.5f) * 2f).coerceIn(-1f, 1f)
+                renderer?.targetOffset = swipeOffset
                 requestNextFrame()
             }
         }
 
         override fun onTouchEvent(event: MotionEvent?) {
             super.onTouchEvent(event)
-            if (event == null || hasLauncherPages) return
+            if (event == null) return
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    lastTouchX = event.x
+                    downX = event.x
+                    downY = event.y
+                    lastX = event.x
+                    gestureCommitted = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val width = surfaceHolder?.surfaceFrame?.width()?.takeIf { it > 0 } ?: 1080
-                    val dx = event.x - lastTouchX
-                    lastTouchX = event.x
-                    // Dragging finger right reveals left scenery (-offset), dragging left reveals right (+offset)
-                    touchSwipeOffset = (touchSwipeOffset - (dx / (width * 0.65f))).coerceIn(-1f, 1f)
-                    renderer?.targetOffset = touchSwipeOffset
-                    requestNextFrame()
+                    val totalDx = event.x - downX
+                    val totalDy = event.y - downY
+                    val stepDx = event.x - lastX
+                    lastX = event.x
+
+                    // Trigger a crisp 0.45 panorama step as soon as horizontal swipe starts
+                    // (before Samsung One UI intercepts ACTION_CANCEL to turn the home page)
+                    if (!gestureCommitted && abs(totalDx) > 12f && abs(totalDx) > abs(totalDy) * 1.1f) {
+                        gestureCommitted = true
+                        val direction = if (totalDx < 0f) 1f else -1f
+                        swipeOffset = (swipeOffset + direction * 0.48f).coerceIn(-1f, 1f)
+                        renderer?.targetOffset = swipeOffset
+                        requestNextFrame()
+                    } else if (gestureCommitted) {
+                        // Also allow continuous slow finger dragging if the user holds & drags
+                        val width = surfaceHolder?.surfaceFrame?.width()?.takeIf { it > 0 } ?: 1080
+                        swipeOffset = (swipeOffset - (stepDx / (width * 0.75f))).coerceIn(-1f, 1f)
+                        renderer?.targetOffset = swipeOffset
+                        requestNextFrame()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Catch ultra-fast flicks where ACTION_CANCEL fires right after initial movement
+                    if (!gestureCommitted) {
+                        val totalDx = event.x - downX
+                        val totalDy = event.y - downY
+                        if (abs(totalDx) > 8f && abs(totalDx) > abs(totalDy)) {
+                            val direction = if (totalDx < 0f) 1f else -1f
+                            swipeOffset = (swipeOffset + direction * 0.48f).coerceIn(-1f, 1f)
+                            renderer?.targetOffset = swipeOffset
+                            requestNextFrame()
+                        }
+                    }
+                    gestureCommitted = false
                 }
             }
         }
@@ -97,7 +132,6 @@ class ParallaxWallpaperService : WallpaperService() {
             var canvas: Canvas? = null
             var stillMoving = false
             try {
-                // Hardware-accelerated canvas for smooth 60/120Hz GPU rendering
                 canvas = holder.lockHardwareCanvas()
                 if (canvas != null) {
                     stillMoving = renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false) ?: false
