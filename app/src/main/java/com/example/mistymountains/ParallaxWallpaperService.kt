@@ -9,15 +9,14 @@ import kotlin.math.abs
 
 class ParallaxWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = SwipeParallaxEngine()
+    override fun onCreateEngine(): Engine = ActiveParallaxEngine()
 
-    inner class SwipeParallaxEngine : Engine(), Choreographer.FrameCallback {
+    inner class ActiveParallaxEngine : Engine(), Choreographer.FrameCallback {
         private var renderer: ParallaxRenderer? = null
         private val choreographer = Choreographer.getInstance()
         private var visible = false
         private var frameScheduled = false
 
-        // Samsung One UI swipe-step & drag tracking
         private var downX = 0f
         private var downY = 0f
         private var lastX = 0f
@@ -51,12 +50,10 @@ class ParallaxWallpaperService : WallpaperService() {
             xOffsetStep: Float, yOffsetStep: Float,
             xPixelOffset: Int, yPixelOffset: Int
         ) {
-            // Only use launcher xOffset if it actually changes away from Samsung's static 0.5 lock
             if (abs(xOffset - lastValidLauncherOffset) > 0.01f && xOffsetStep > 0f && xOffsetStep < 1f) {
                 lastValidLauncherOffset = xOffset
                 swipeOffset = ((xOffset - 0.5f) * 2f).coerceIn(-1f, 1f)
                 renderer?.targetOffset = swipeOffset
-                requestNextFrame()
             }
         }
 
@@ -77,24 +74,18 @@ class ParallaxWallpaperService : WallpaperService() {
                     val stepDx = event.x - lastX
                     lastX = event.x
 
-                    // Trigger a crisp 0.45 panorama step as soon as horizontal swipe starts
-                    // (before Samsung One UI intercepts ACTION_CANCEL to turn the home page)
                     if (!gestureCommitted && abs(totalDx) > 12f && abs(totalDx) > abs(totalDy) * 1.1f) {
                         gestureCommitted = true
                         val direction = if (totalDx < 0f) 1f else -1f
                         swipeOffset = (swipeOffset + direction * 0.48f).coerceIn(-1f, 1f)
                         renderer?.targetOffset = swipeOffset
-                        requestNextFrame()
                     } else if (gestureCommitted) {
-                        // Also allow continuous slow finger dragging if the user holds & drags
                         val width = surfaceHolder?.surfaceFrame?.width()?.takeIf { it > 0 } ?: 1080
                         swipeOffset = (swipeOffset - (stepDx / (width * 0.75f))).coerceIn(-1f, 1f)
                         renderer?.targetOffset = swipeOffset
-                        requestNextFrame()
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    // Catch ultra-fast flicks where ACTION_CANCEL fires right after initial movement
                     if (!gestureCommitted) {
                         val totalDx = event.x - downX
                         val totalDy = event.y - downY
@@ -102,7 +93,6 @@ class ParallaxWallpaperService : WallpaperService() {
                             val direction = if (totalDx < 0f) 1f else -1f
                             swipeOffset = (swipeOffset + direction * 0.48f).coerceIn(-1f, 1f)
                             renderer?.targetOffset = swipeOffset
-                            requestNextFrame()
                         }
                     }
                     gestureCommitted = false
@@ -121,26 +111,23 @@ class ParallaxWallpaperService : WallpaperService() {
             frameScheduled = false
             if (!visible) return
 
-            val stillMoving = drawFrame()
-            if (stillMoving) {
-                requestNextFrame()
-            }
+            drawFrame()
+            requestNextFrame()
         }
 
-        private fun drawFrame(): Boolean {
-            val holder = surfaceHolder ?: return false
+        private fun drawFrame() {
+            val holder = surfaceHolder ?: return
             var canvas: Canvas? = null
-            var stillMoving = false
             try {
                 canvas = holder.lockHardwareCanvas()
                 if (canvas != null) {
-                    stillMoving = renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false) ?: false
+                    renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false)
                 }
             } catch (_: Exception) {
                 try {
                     canvas = holder.lockCanvas()
                     if (canvas != null) {
-                        stillMoving = renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false) ?: false
+                        renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false)
                     }
                 } catch (_: Exception) {}
             } finally {
@@ -148,7 +135,6 @@ class ParallaxWallpaperService : WallpaperService() {
                     try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) {}
                 }
             }
-            return stillMoving
         }
 
         override fun onDestroy() {

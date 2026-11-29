@@ -31,7 +31,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Swipe Left or Right to Preview Parallax"
+            text = "Swipe Left or Right to Preview Active Parallax"
             textSize = 16f
             setTextColor(Color.parseColor("#F4E3B2"))
             gravity = Gravity.CENTER

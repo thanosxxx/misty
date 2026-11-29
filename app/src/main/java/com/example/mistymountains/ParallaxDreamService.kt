@@ -39,7 +39,6 @@ class ParallaxView(context: Context, private val autoDrift: Boolean) : View(cont
                 lastX = event.x
                 manualOffset = (manualOffset - (dx / (w * 0.55f))).coerceIn(-1f, 1f)
                 renderer.targetOffset = manualOffset
-                postInvalidateOnAnimation()
             }
         }
         return true
@@ -48,10 +47,8 @@ class ParallaxView(context: Context, private val autoDrift: Boolean) : View(cont
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val useDrift = autoDrift && !userInteracting
-        val animating = renderer.draw(canvas, width, height, autoDrift = useDrift)
-        if (animating) {
-            postInvalidateOnAnimation()
-        }
+        renderer.draw(canvas, width, height, autoDrift = useDrift)
+        postInvalidateOnAnimation()
     }
 
     override fun onDetachedFromWindow() {
