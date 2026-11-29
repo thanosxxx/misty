@@ -20,20 +20,20 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        // Fullscreen live preview directly inside the app
-        val preview = ParallaxView(this, autoDrift = true)
+        // Interactive swipe-controlled preview inside the app (autoDrift = false so you can test swiping!)
+        val preview = ParallaxView(this, autoDrift = false)
         root.addView(preview)
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.argb(190, 24, 34, 30))
-            setPadding(40, 32, 40, 44)
+            setPadding(40, 28, 40, 44)
         }
 
         val title = TextView(this).apply {
-            text = "Misty Mountains Parallax"
-            textSize = 19f
+            text = "Swipe Left or Right to Preview Parallax"
+            textSize = 16f
             setTextColor(Color.parseColor("#F4E3B2"))
             gravity = Gravity.CENTER
         }

@@ -3,6 +3,7 @@ package com.example.mistymountains
 import android.content.Context
 import android.graphics.Canvas
 import android.service.dreams.DreamService
+import android.view.MotionEvent
 import android.view.View
 
 class ParallaxDreamService : DreamService() {
@@ -17,11 +18,40 @@ class ParallaxDreamService : DreamService() {
 
 class ParallaxView(context: Context, private val autoDrift: Boolean) : View(context) {
     private val renderer = ParallaxRenderer(context)
+    private var lastX = 0f
+    private var manualOffset = 0f
+    private var userInteracting = false
+
+    init {
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (autoDrift) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = event.x
+                userInteracting = true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val w = width.takeIf { it > 0 } ?: 1080
+                val dx = event.x - lastX
+                lastX = event.x
+                manualOffset = (manualOffset - (dx / (w * 0.65f))).coerceIn(-1f, 1f)
+                renderer.targetOffset = manualOffset
+                postInvalidateOnAnimation()
+            }
+        }
+        return true
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        renderer.draw(canvas, width, height, autoDrift = autoDrift)
-        postInvalidateOnAnimation()
+        val useDrift = autoDrift && !userInteracting
+        val animating = renderer.draw(canvas, width, height, autoDrift = useDrift)
+        if (animating) {
+            postInvalidateOnAnimation()
+        }
     }
 
     override fun onDetachedFromWindow() {

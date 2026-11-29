@@ -1,54 +1,45 @@
 package com.example.mistymountains
 
-import android.content.Context
 import android.graphics.Canvas
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.os.Handler
-import android.os.Looper
 import android.service.wallpaper.WallpaperService
+import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 
 class ParallaxWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = NativeParallaxEngine()
+    override fun onCreateEngine(): Engine = SwipeParallaxEngine()
 
-    inner class NativeParallaxEngine : Engine(), SensorEventListener {
+    inner class SwipeParallaxEngine : Engine(), Choreographer.FrameCallback {
         private var renderer: ParallaxRenderer? = null
-        private val handler = Handler(Looper.getMainLooper())
+        private val choreographer = Choreographer.getInstance()
         private var visible = false
-        private var sensorManager: SensorManager? = null
-        private var accelSensor: Sensor? = null
+        private var frameScheduled = false
 
-        private val frameRunnable = object : Runnable {
-            override fun run() {
-                drawFrame()
-                if (visible) {
-                    handler.postDelayed(this, 16)
-                }
-            }
-        }
+        // Direct touch swipe tracking (works even on 1-page launchers)
+        private var lastTouchX = 0f
+        private var touchSwipeOffset = 0f
+        private var hasLauncherPages = false
 
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
+            setTouchEventsEnabled(true)
             renderer = ParallaxRenderer(this@ParallaxWallpaperService)
-            sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
-                accelSensor?.let {
-                    sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
-                }
-                handler.post(frameRunnable)
+                requestNextFrame()
             } else {
-                sensorManager?.unregisterListener(this)
-                handler.removeCallbacks(frameRunnable)
+                choreographer.removeFrameCallback(this)
+                frameScheduled = false
             }
+        }
+
+        override fun onSurfaceChanged(holder: SurfaceHolder?, format: Int, width: Int, height: Int) {
+            super.onSurfaceChanged(holder, format, width, height)
+            requestNextFrame()
         }
 
         override fun onOffsetsChanged(
@@ -56,39 +47,80 @@ class ParallaxWallpaperService : WallpaperService() {
             xOffsetStep: Float, yOffsetStep: Float,
             xPixelOffset: Int, yPixelOffset: Int
         ) {
-            renderer?.swipeOffset = xOffset
-        }
-
-        override fun onSensorChanged(event: SensorEvent?) {
-            val x = event?.values?.getOrNull(0) ?: return
-            val normalized = (-x / 6.0f).coerceIn(-1f, 1f)
-            renderer?.let {
-                it.tiltX = it.tiltX * 0.85f + normalized * 0.15f
+            // xOffsetStep > 0 means launcher has multiple home pages
+            if (xOffsetStep > 0f && xOffsetStep < 1f) {
+                hasLauncherPages = true
+                renderer?.targetOffset = (xOffset - 0.5f) * 2f
+                requestNextFrame()
             }
         }
 
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        override fun onTouchEvent(event: MotionEvent?) {
+            super.onTouchEvent(event)
+            if (event == null || hasLauncherPages) return
 
-        private fun drawFrame() {
-            val holder = surfaceHolder ?: return
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val width = surfaceHolder?.surfaceFrame?.width()?.takeIf { it > 0 } ?: 1080
+                    val dx = event.x - lastTouchX
+                    lastTouchX = event.x
+                    // Dragging finger right reveals left scenery (-offset), dragging left reveals right (+offset)
+                    touchSwipeOffset = (touchSwipeOffset - (dx / (width * 0.65f))).coerceIn(-1f, 1f)
+                    renderer?.targetOffset = touchSwipeOffset
+                    requestNextFrame()
+                }
+            }
+        }
+
+        private fun requestNextFrame() {
+            if (visible && !frameScheduled) {
+                frameScheduled = true
+                choreographer.postFrameCallback(this)
+            }
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            frameScheduled = false
+            if (!visible) return
+
+            val stillMoving = drawFrame()
+            if (stillMoving) {
+                requestNextFrame()
+            }
+        }
+
+        private fun drawFrame(): Boolean {
+            val holder = surfaceHolder ?: return false
             var canvas: Canvas? = null
+            var stillMoving = false
             try {
-                canvas = holder.lockCanvas()
+                // Hardware-accelerated canvas for smooth 60/120Hz GPU rendering
+                canvas = holder.lockHardwareCanvas()
                 if (canvas != null) {
-                    renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false)
+                    stillMoving = renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false) ?: false
                 }
             } catch (_: Exception) {
+                try {
+                    canvas = holder.lockCanvas()
+                    if (canvas != null) {
+                        stillMoving = renderer?.draw(canvas, canvas.width, canvas.height, autoDrift = false) ?: false
+                    }
+                } catch (_: Exception) {}
             } finally {
                 if (canvas != null) {
                     try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) {}
                 }
             }
+            return stillMoving
         }
 
         override fun onDestroy() {
             visible = false
-            handler.removeCallbacks(frameRunnable)
-            sensorManager?.unregisterListener(this)
+            choreographer.removeFrameCallback(this)
+            frameScheduled = false
             renderer?.release()
             renderer = null
             super.onDestroy()
