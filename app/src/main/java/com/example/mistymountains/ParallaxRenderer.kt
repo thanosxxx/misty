@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -38,31 +39,38 @@ class ParallaxRenderer(context: Context) {
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cloudPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        alpha = 225
+        alpha = 250
     }
     private val groundFillPaint = Paint().apply {
         color = Color.parseColor("#8A795D")
     }
 
+    // Paints for animated lake ripples around the base of the mountain in layer_mid
+    private val rippleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val shimmerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
     private val startTimeMs = System.currentTimeMillis()
     private var lastFrameMs = startTimeMs
 
-    // Horizontal parallax target and smoothed position in [-1.0, 1.0]
     var targetOffset = 0f
     private var currentOffset = 0f
 
     // Drifting clouds state
     private var cloudScrollPx = 0f
 
-    // Autonomous randomly flying bird state (normalized screen space)
+    // Randomly flying bird state
     private var birdX = 0.52f
-    private var birdY = 0.25f
+    private var birdY = 0.24f
     private var birdTargetX = 0.78f
-    private var birdTargetY = 0.19f
+    private var birdTargetY = 0.18f
     private var birdVelX = 0.04f
     private var birdVelY = 0.0f
     private var birdFacingRight = true
-    private var birdWingPhase = 0f
     private var nextBirdRetargetMs = startTimeMs + 3500L
 
     // Cached layout geometry
@@ -151,48 +159,106 @@ class ParallaxRenderer(context: Context) {
         val midShift = -currentOffset * midMaxShift
         val fgShift = -currentOffset * fgMaxShift
 
-        // 1. Background Sky & Distant Snow Peaks
+        // 1. Clean Cloudless Background Sky & Distant Snow Peaks
         canvas.save()
         canvas.translate(bgShift, 0f)
         canvas.drawBitmap(bgBitmap, null, bgRect, paint)
         canvas.restore()
 
-        // 2. Drifting Watercolor Clouds across the upper sky (tilable horizontal loop)
-        drawDriftingClouds(canvas, width, height, dt, bgShift * 1.15f)
+        // 2. Separate Extracted Clouds Drifting with the Wind
+        drawDriftingClouds(canvas, height, dt, bgShift * 1.12f)
 
-        // 3. Randomly Flying Bird in the sky (with gentle wing-flap scale & banking tilt)
-        updateAndDrawBird(canvas, width, height, nowMs, dt, elapsedSec, bgShift * 1.25f)
+        // 3. Randomly Flying Bird
+        updateAndDrawBird(canvas, width, height, nowMs, dt, elapsedSec, bgShift * 1.24f)
 
-        // 4. Middle Layer: Lonely Mountain Peak & Mist
-        canvas.save()
-        canvas.translate(midShift, 0f)
-        canvas.drawBitmap(midBitmap, null, midRect, paint)
-        canvas.restore()
+        // 4. Middle Layer: User's Mountain Peak & Lake + Animated Rippling Water
+        drawMidLayerWithRipplingLake(canvas, midShift, elapsedSec)
 
         // Warm parchment earth strip at bottom
         canvas.drawRect(0f, height * 0.91f, width.toFloat(), height.toFloat(), groundFillPaint)
 
-        // 5. Foreground Layer: Cobblestone Hill + Independently Wind-Swaying Pine Trees
+        // 5. Foreground Layer: Cobblestone Hill + Wind-Swaying Pine Trees
         drawForegroundWithSwayingTrees(canvas, fgShift, elapsedSec)
 
-        // Always return true so clouds, wind-swaying trees, and flying bird animate continuously
         return true
     }
 
-    private fun drawDriftingClouds(canvas: Canvas, width: Int, height: Int, dt: Float, parallaxShift: Float) {
-        // Continuous slow wind drift (~18 px/sec)
-        val cloudW = bgRect.width() * 0.95f
-        val cloudH = height * 0.22f
-        cloudScrollPx = (cloudScrollPx + dt * 18f) % cloudW
+    private fun drawDriftingClouds(canvas: Canvas, height: Int, dt: Float, parallaxShift: Float) {
+        val cloudW = bgRect.width()
+        val cloudH = bgRect.height() * (cloudsBitmap.height.toFloat() / bgBitmap.height.toFloat())
+        // Steady wind drift across the sky
+        cloudScrollPx = (cloudScrollPx + dt * 24f) % cloudW
 
-        val topY = height * 0.03f
+        val topY = bgRect.top
         val baseX = bgRect.left + parallaxShift + cloudScrollPx
 
-        // Draw two seamlessly wrapped cloud strips so there is never a gap
         val dst1 = RectF(baseX - cloudW, topY, baseX, topY + cloudH)
         val dst2 = RectF(baseX, topY, baseX + cloudW, topY + cloudH)
         canvas.drawBitmap(cloudsBitmap, null, dst1, cloudPaint)
         canvas.drawBitmap(cloudsBitmap, null, dst2, cloudPaint)
+    }
+
+    private fun drawMidLayerWithRipplingLake(canvas: Canvas, midShift: Float, elapsedSec: Double) {
+        canvas.save()
+        canvas.translate(midShift, 0f)
+
+        // Draw the user's replacement mid-layer bitmap
+        canvas.drawBitmap(midBitmap, null, midRect, paint)
+
+        val mw = midRect.width()
+        val mh = midRect.height()
+
+        // Concentric expanding water rings around the island mountain base (centered around x=0.43, y=0.71 of midRect)
+        val lakeCenterX = midRect.left + mw * 0.425f
+        val lakeCenterY = midRect.top + mh * 0.705f
+
+        for (i in 0 until 5) {
+            val phase = ((elapsedSec * 0.32) + i * 0.20) % 1.0
+            val p = phase.toFloat()
+            // Fade in smoothly, expand outward across the green lake rings, then fade out
+            val alpha = (sin(p * Math.PI).toFloat() * 115f).toInt().coerceIn(0, 255)
+            val rx = mw * (0.11f + p * 0.13f)
+            val ry = mh * (0.024f + p * 0.032f)
+
+            rippleStrokePaint.strokeWidth = (2.6f - p * 1.4f).coerceAtLeast(0.8f)
+            rippleStrokePaint.color = Color.argb(alpha, 238, 248, 242)
+
+            val oval = RectF(
+                lakeCenterX - rx,
+                lakeCenterY - ry,
+                lakeCenterX + rx,
+                lakeCenterY + ry
+            )
+            // Draw front/side arc of the ripple around the mountain base (angles -15 to 195 deg)
+            canvas.drawArc(oval, -15f, 210f, false, rippleStrokePaint)
+        }
+
+        // Gentle horizontal wind-driven water wavelets across the right-hand lake bay (x: 0.56..0.92, y: 0.72..0.86)
+        val wavePositions = arrayOf(
+            floatArrayOf(0.24f, 0.72f, 0.07f),
+            floatArrayOf(0.31f, 0.75f, 0.09f),
+            floatArrayOf(0.62f, 0.74f, 0.08f),
+            floatArrayOf(0.74f, 0.78f, 0.11f),
+            floatArrayOf(0.83f, 0.82f, 0.09f),
+            floatArrayOf(0.68f, 0.84f, 0.10f)
+        )
+
+        for (idx in wavePositions.indices) {
+            val wp = wavePositions[idx]
+            val wavePhase = elapsedSec * 1.4 + idx * 1.15
+            val shimmerAlpha = ((0.5 + 0.5 * sin(wavePhase)).toFloat() * 95f).toInt()
+            val driftX = sin(elapsedSec * 0.7 + idx).toFloat() * (mw * 0.008f)
+
+            val cx = midRect.left + mw * wp[0] + driftX
+            val cy = midRect.top + mh * wp[1]
+            val halfW = mw * wp[2] * (0.85f + 0.15f * cos(wavePhase).toFloat())
+            val halfH = mh * 0.0045f
+
+            shimmerPaint.color = Color.argb(shimmerAlpha, 235, 246, 240)
+            canvas.drawOval(RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH), shimmerPaint)
+        }
+
+        canvas.restore()
     }
 
     private fun updateAndDrawBird(
@@ -204,18 +270,16 @@ class ParallaxRenderer(context: Context) {
         elapsedSec: Double,
         parallaxShift: Float
     ) {
-        // Pick a new random waypoint in the sky periodically or when close to target
         val dx = birdTargetX - birdX
         val dy = birdTargetY - birdY
-        val distToTarget = kotlin.math.hypot(dx, dy)
+        val distToTarget = hypot(dx, dy)
 
         if (nowMs >= nextBirdRetargetMs || distToTarget < 0.04f) {
-            birdTargetX = Random.nextFloat() * 1.30f - 0.15f   // Allows flying gracefully across & slightly off-screen
-            birdTargetY = 0.10f + Random.nextFloat() * 0.23f   // Keeps bird in upper-mid sky above peaks
+            birdTargetX = Random.nextFloat() * 1.30f - 0.15f
+            birdTargetY = 0.09f + Random.nextFloat() * 0.22f
             nextBirdRetargetMs = nowMs + Random.nextLong(3200L, 6800L)
         }
 
-        // Smooth steering acceleration toward waypoint + organic thermal soaring wave
         val desiredSpeed = 0.055f
         val angle = kotlin.math.atan2(dy.toDouble(), dx.toDouble())
         val targetVx = (cos(angle) * desiredSpeed).toFloat()
@@ -231,13 +295,10 @@ class ParallaxRenderer(context: Context) {
             birdFacingRight = birdVelX >= 0f
         }
 
-        // Periodic wing flap burst followed by smooth gliding
         val flapCycle = (elapsedSec * 1.35) % 4.0
         val flapStretchY = if (flapCycle < 1.3) {
-            // Active wingbeats
             1.0f + sin(flapCycle * Math.PI * 6.0).toFloat() * 0.28f
         } else {
-            // Soaring glide
             1.0f + sin(elapsedSec * 2.0).toFloat() * 0.05f
         }
 
@@ -251,7 +312,6 @@ class ParallaxRenderer(context: Context) {
         canvas.save()
         canvas.translate(screenX, screenY)
         canvas.rotate(bankAngle)
-        // Flip horizontally when flying left (original painting faces left)
         val dirScaleX = if (birdFacingRight) -1f else 1f
         canvas.scale(dirScaleX, flapStretchY)
 
@@ -264,12 +324,9 @@ class ParallaxRenderer(context: Context) {
         canvas.save()
         canvas.translate(fgShift, 0f)
 
-        // Draw foreground hill & cobblestone path
         canvas.drawBitmap(fgGroundBitmap, null, fgRect, paint)
 
-        // Random gust envelope modulating wind strength organically over time
         val gustEnvelope = (0.55 + 0.45 * sin(elapsedSec * 0.37) * cos(elapsedSec * 0.23)).toFloat()
-
         val fgW = fgRect.width()
         val fgH = fgRect.height()
 
@@ -285,7 +342,6 @@ class ParallaxRenderer(context: Context) {
             val pivotX = fgRect.left + spec.anchorXRatio * fgW
             val pivotY = fgRect.top + spec.anchorYRatio * fgH
 
-            // Multi-harmonic wind sway anchored at tree trunk base
             val primarySway = sin(elapsedSec * 1.35 * spec.freqScale + spec.phaseOffset).toFloat()
             val flutter = sin(elapsedSec * 3.1 * spec.freqScale + spec.phaseOffset * 1.7f).toFloat() * 0.25f
             val swayAngleDeg = (primarySway + flutter) * 2.4f * gustEnvelope
