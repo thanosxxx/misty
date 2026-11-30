@@ -30,28 +30,30 @@ class ParallaxRenderer(context: Context) {
         TreeSpec(R.drawable.tree_4, 0.82333f, 0.60606f, 0.89583f, 0.90278f, 0.85917f, 0.89520f, 1.38f, 5.40f)
     )
 
+    private val lakeFrameIds = listOf(
+        R.drawable.lake_frame_0,
+        R.drawable.lake_frame_1,
+        R.drawable.lake_frame_2,
+        R.drawable.lake_frame_3,
+        R.drawable.lake_frame_4,
+        R.drawable.lake_frame_5
+    )
+
     private val bgBitmap: Bitmap
     private val cloudsBitmap: Bitmap
     private val midBitmap: Bitmap
     private val fgGroundBitmap: Bitmap
     private val birdBitmap: Bitmap
+    private val lakeFrames: List<Bitmap>
     private val treeBitmaps: List<Bitmap>
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cloudPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         alpha = 250
     }
+    private val lakeCrossfadePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val groundFillPaint = Paint().apply {
         color = Color.parseColor("#8A795D")
-    }
-
-    // Paints for animated lake ripples around the base of the mountain in layer_mid
-    private val rippleStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val shimmerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
     }
 
     private val startTimeMs = System.currentTimeMillis()
@@ -93,6 +95,7 @@ class ParallaxRenderer(context: Context) {
         midBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.layer_mid, opts)
         fgGroundBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.layer_fg_ground, opts)
         birdBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.sprite_bird, opts)
+        lakeFrames = lakeFrameIds.map { BitmapFactory.decodeResource(context.resources, it, opts) }
         treeBitmaps = treeSpecs.map { BitmapFactory.decodeResource(context.resources, it.resId, opts) }
     }
 
@@ -165,14 +168,14 @@ class ParallaxRenderer(context: Context) {
         canvas.drawBitmap(bgBitmap, null, bgRect, paint)
         canvas.restore()
 
-        // 2. Separate Extracted Clouds Drifting with the Wind
-        drawDriftingClouds(canvas, height, dt, bgShift * 1.12f)
+        // 2. Mountain-Free Extracted Clouds Drifting with the Wind
+        drawDriftingClouds(canvas, dt, bgShift * 1.12f)
 
-        // 3. Randomly Flying Bird
+        // 3. Randomly Flying Bird (using user's provided bird sprite)
         updateAndDrawBird(canvas, width, height, nowMs, dt, elapsedSec, bgShift * 1.24f)
 
-        // 4. Middle Layer: User's Mountain Peak & Lake + Animated Rippling Water
-        drawMidLayerWithRipplingLake(canvas, midShift, elapsedSec)
+        // 4. Middle Layer: Mountain Peak + GIF-like Rippling Lake Sprite Sitting Strictly on the Water
+        drawMidLayerWithAnimatedLake(canvas, midShift, elapsedSec)
 
         // Warm parchment earth strip at bottom
         canvas.drawRect(0f, height * 0.91f, width.toFloat(), height.toFloat(), groundFillPaint)
@@ -183,10 +186,9 @@ class ParallaxRenderer(context: Context) {
         return true
     }
 
-    private fun drawDriftingClouds(canvas: Canvas, height: Int, dt: Float, parallaxShift: Float) {
+    private fun drawDriftingClouds(canvas: Canvas, dt: Float, parallaxShift: Float) {
         val cloudW = bgRect.width()
         val cloudH = bgRect.height() * (cloudsBitmap.height.toFloat() / bgBitmap.height.toFloat())
-        // Steady wind drift across the sky
         cloudScrollPx = (cloudScrollPx + dt * 24f) % cloudW
 
         val topY = bgRect.top
@@ -198,65 +200,32 @@ class ParallaxRenderer(context: Context) {
         canvas.drawBitmap(cloudsBitmap, null, dst2, cloudPaint)
     }
 
-    private fun drawMidLayerWithRipplingLake(canvas: Canvas, midShift: Float, elapsedSec: Double) {
+    private fun drawMidLayerWithAnimatedLake(canvas: Canvas, midShift: Float, elapsedSec: Double) {
         canvas.save()
         canvas.translate(midShift, 0f)
 
-        // Draw the user's replacement mid-layer bitmap
+        // Base mid-layer image
         canvas.drawBitmap(midBitmap, null, midRect, paint)
 
+        // GIF-like looping lake animation anchored directly onto the lake surface coordinates
         val mw = midRect.width()
         val mh = midRect.height()
-
-        // Concentric expanding water rings around the island mountain base (centered around x=0.43, y=0.71 of midRect)
-        val lakeCenterX = midRect.left + mw * 0.425f
-        val lakeCenterY = midRect.top + mh * 0.705f
-
-        for (i in 0 until 5) {
-            val phase = ((elapsedSec * 0.32) + i * 0.20) % 1.0
-            val p = phase.toFloat()
-            // Fade in smoothly, expand outward across the green lake rings, then fade out
-            val alpha = (sin(p * Math.PI).toFloat() * 115f).toInt().coerceIn(0, 255)
-            val rx = mw * (0.11f + p * 0.13f)
-            val ry = mh * (0.024f + p * 0.032f)
-
-            rippleStrokePaint.strokeWidth = (2.6f - p * 1.4f).coerceAtLeast(0.8f)
-            rippleStrokePaint.color = Color.argb(alpha, 238, 248, 242)
-
-            val oval = RectF(
-                lakeCenterX - rx,
-                lakeCenterY - ry,
-                lakeCenterX + rx,
-                lakeCenterY + ry
-            )
-            // Draw front/side arc of the ripple around the mountain base (angles -15 to 195 deg)
-            canvas.drawArc(oval, -15f, 210f, false, rippleStrokePaint)
-        }
-
-        // Gentle horizontal wind-driven water wavelets across the right-hand lake bay (x: 0.56..0.92, y: 0.72..0.86)
-        val wavePositions = arrayOf(
-            floatArrayOf(0.24f, 0.72f, 0.07f),
-            floatArrayOf(0.31f, 0.75f, 0.09f),
-            floatArrayOf(0.62f, 0.74f, 0.08f),
-            floatArrayOf(0.74f, 0.78f, 0.11f),
-            floatArrayOf(0.83f, 0.82f, 0.09f),
-            floatArrayOf(0.68f, 0.84f, 0.10f)
+        val lakeDst = RectF(
+            midRect.left + mw * 0.16667f,
+            midRect.top + mh * 0.60990f,
+            midRect.left + mw * 0.98333f,
+            midRect.top + mh * 0.86881f
         )
 
-        for (idx in wavePositions.indices) {
-            val wp = wavePositions[idx]
-            val wavePhase = elapsedSec * 1.4 + idx * 1.15
-            val shimmerAlpha = ((0.5 + 0.5 * sin(wavePhase)).toFloat() * 95f).toInt()
-            val driftX = sin(elapsedSec * 0.7 + idx).toFloat() * (mw * 0.008f)
+        // Cycle smoothly through the 6 pre-rendered lake frames (~4.5 frames/sec with smooth frame blend)
+        val framePos = (elapsedSec * 4.5) % lakeFrames.size
+        val idxA = framePos.toInt() % lakeFrames.size
+        val idxB = (idxA + 1) % lakeFrames.size
+        val frac = (framePos - idxA).toFloat()
 
-            val cx = midRect.left + mw * wp[0] + driftX
-            val cy = midRect.top + mh * wp[1]
-            val halfW = mw * wp[2] * (0.85f + 0.15f * cos(wavePhase).toFloat())
-            val halfH = mh * 0.0045f
-
-            shimmerPaint.color = Color.argb(shimmerAlpha, 235, 246, 240)
-            canvas.drawOval(RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH), shimmerPaint)
-        }
+        canvas.drawBitmap(lakeFrames[idxA], null, lakeDst, paint)
+        lakeCrossfadePaint.alpha = (frac * 255f).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(lakeFrames[idxB], null, lakeDst, lakeCrossfadePaint)
 
         canvas.restore()
     }
@@ -312,7 +281,8 @@ class ParallaxRenderer(context: Context) {
         canvas.save()
         canvas.translate(screenX, screenY)
         canvas.rotate(bankAngle)
-        val dirScaleX = if (birdFacingRight) -1f else 1f
+        // User's sprite_bird.png faces right by default; flip horizontally when flying left
+        val dirScaleX = if (birdFacingRight) 1f else -1f
         canvas.scale(dirScaleX, flapStretchY)
 
         val dst = RectF(-birdDrawW / 2f, -birdDrawH / 2f, birdDrawW / 2f, birdDrawH / 2f)
@@ -362,6 +332,7 @@ class ParallaxRenderer(context: Context) {
         midBitmap.recycle()
         fgGroundBitmap.recycle()
         birdBitmap.recycle()
+        lakeFrames.forEach { it.recycle() }
         treeBitmaps.forEach { it.recycle() }
     }
 }
