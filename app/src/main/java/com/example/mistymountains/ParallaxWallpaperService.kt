@@ -27,7 +27,8 @@ class ParallaxWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder?) {
             super.onCreate(surfaceHolder)
             setTouchEventsEnabled(true)
-            renderer = ParallaxRenderer(this@ParallaxWallpaperService)
+            // Keep audio muted by default on home screen wallpaper unless enabled in sandbox
+            renderer = ParallaxRenderer(this@ParallaxWallpaperService, enableAudio = false)
             WeatherRepository.refreshIfStale(this@ParallaxWallpaperService, force = false)
         }
 

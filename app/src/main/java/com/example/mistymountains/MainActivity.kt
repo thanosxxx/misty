@@ -10,7 +10,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -23,6 +25,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusLabel: TextView
     private lateinit var windLabel: TextView
     private lateinit var windSlider: SeekBar
+    private lateinit var thunderSoundCheck: CheckBox
     private val modeButtons = mutableMapOf<SceneMode, Button>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,16 +35,15 @@ class MainActivity : AppCompatActivity() {
 
         val root = FrameLayout(this)
 
-        // Fullscreen interactive live preview (swipe left/right to test parallax)
-        val preview = ParallaxView(this, autoDrift = false)
+        // Fullscreen interactive live preview with thunder audio enabled in sandbox
+        val preview = ParallaxView(this, autoDrift = false, enableAudio = true)
         root.addView(preview)
 
-        // Bottom control & test-run panel
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.argb(215, 20, 28, 25))
-            setPadding(36, 26, 36, 40)
+            setBackgroundColor(Color.argb(220, 20, 28, 25))
+            setPadding(32, 24, 32, 36)
         }
 
         statusLabel = TextView(this).apply {
@@ -51,28 +53,37 @@ class MainActivity : AppCompatActivity() {
         }
         panel.addView(statusLabel)
 
-        // Row 1: Scene Mode Test Buttons (Cloudy Default, Sunny, Night, Live Weather)
-        val modeRow1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, 18, 0, 8)
+        // Horizontal scrollable strip of all 7 weather modes for instant testing
+        val scrollStrip = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 16, 0, 12)
         }
-        val modeRow2 = LinearLayout(this).apply {
+        val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 16)
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        val allModes = listOf(SceneMode.CLOUDY, SceneMode.SUNNY, SceneMode.NIGHT, SceneMode.LIVE)
+        val allModes = listOf(
+            SceneMode.CLOUDY,
+            SceneMode.SUNNY,
+            SceneMode.NIGHT,
+            SceneMode.RAIN,
+            SceneMode.STORM,
+            SceneMode.SNOW,
+            SceneMode.LIVE
+        )
+
         allModes.forEachIndexed { idx, mode ->
             val btn = Button(this).apply {
                 text = mode.label
                 textSize = 12f
                 isAllCaps = false
-                setPadding(24, 12, 24, 12)
+                setPadding(24, 10, 24, 10)
                 setOnClickListener {
                     WeatherRepository.setSelectedMode(this@MainActivity, mode)
-                    if (mode == SceneMode.LIVE) {
+                    if (mode == SceneMode.STORM && WeatherRepository.isThunderSoundEnabled(this@MainActivity)) {
+                        ThunderSoundPlayer.playThunder(intensity = 0.85f)
+                    } else if (mode == SceneMode.LIVE) {
                         statusLabel.text = "Fetching live weather..."
                         WeatherRepository.refreshIfStale(this@MainActivity, force = true) {
                             runOnUiThread { updateUiState() }
@@ -82,18 +93,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             modeButtons[mode] = btn
-            if (idx < 2) {
-                modeRow1.addView(btn)
-                if (idx == 0) modeRow1.addView(TextView(this).apply { width = 16 })
-            } else {
-                modeRow2.addView(btn)
-                if (idx == 2) modeRow2.addView(TextView(this).apply { width = 16 })
+            modeRow.addView(btn)
+            if (idx < allModes.lastIndex) {
+                modeRow.addView(TextView(this).apply { width = 12 })
             }
         }
-        panel.addView(modeRow1)
-        panel.addView(modeRow2)
+        scrollStrip.addView(modeRow)
+        panel.addView(scrollStrip)
 
-        // Row 2: Wind Force Test Slider (0 to 60 km/h)
+        // Wind Force Test Slider + Thunder Sound Toggle
         windLabel = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#D8E2DC"))
@@ -104,11 +112,10 @@ class MainActivity : AppCompatActivity() {
         windSlider = SeekBar(this).apply {
             max = 60
             progress = WeatherRepository.getManualWind(this@MainActivity).toInt()
-            setPadding(24, 8, 24, 18)
+            setPadding(24, 6, 24, 8)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
-                        // Switch to simulated mode automatically if user drags wind slider while in Live mode
                         if (WeatherRepository.getSelectedMode(this@MainActivity) == SceneMode.LIVE) {
                             WeatherRepository.setSelectedMode(this@MainActivity, SceneMode.CLOUDY)
                         }
@@ -122,10 +129,22 @@ class MainActivity : AppCompatActivity() {
         }
         panel.addView(windSlider)
 
-        // Row 3: Apply to System (Set Wallpaper / Set Screensaver)
+        thunderSoundCheck = CheckBox(this).apply {
+            text = "Thunder Audio in Preview"
+            textSize = 12f
+            setTextColor(Color.parseColor("#D8E2DC"))
+            isChecked = WeatherRepository.isThunderSoundEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, isChecked ->
+                WeatherRepository.setThunderSoundEnabled(this@MainActivity, isChecked)
+            }
+        }
+        panel.addView(thunderSoundCheck)
+
+        // Apply Buttons
         val applyRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 0)
         }
 
         val screensaverBtn = Button(this).apply {
@@ -133,7 +152,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setBackgroundColor(Color.parseColor("#7F4F24"))
             setTextColor(Color.WHITE)
-            setPadding(28, 16, 28, 16)
+            setPadding(28, 14, 28, 14)
             setOnClickListener { openScreensaverSettings() }
         }
 
@@ -144,7 +163,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setBackgroundColor(Color.parseColor("#2D6A4F"))
             setTextColor(Color.WHITE)
-            setPadding(28, 16, 28, 16)
+            setPadding(28, 14, 28, 14)
             setOnClickListener { openLiveWallpaperPicker() }
         }
 
@@ -169,9 +188,9 @@ class MainActivity : AppCompatActivity() {
         statusLabel.text = state.statusText
         windSlider.progress = state.windKmh.toInt().coerceIn(0, 60)
         windLabel.text = if (state.mode == SceneMode.LIVE) {
-            "Live Wind Speed: ${state.windKmh.toInt()} km/h (drag slider to test manually)"
+            "Live Wind: ${state.windKmh.toInt()} km/h (drag slider to override)"
         } else {
-            "Test Wind Force: ${state.windKmh.toInt()} km/h (trees, lake waves & clouds)"
+            "Test Wind Force: ${state.windKmh.toInt()} km/h"
         }
 
         for ((mode, btn) in modeButtons) {

@@ -13,12 +13,16 @@ class ParallaxDreamService : DreamService() {
         isInteractive = false
         isFullscreen = true
         WeatherRepository.refreshIfStale(this, force = false)
-        setContentView(ParallaxView(this, autoDrift = true))
+        setContentView(ParallaxView(this, autoDrift = true, enableAudio = false))
     }
 }
 
-class ParallaxView(context: Context, private val autoDrift: Boolean) : View(context) {
-    private val renderer = ParallaxRenderer(context)
+class ParallaxView(
+    context: Context,
+    private val autoDrift: Boolean,
+    enableAudio: Boolean = false
+) : View(context) {
+    private val renderer = ParallaxRenderer(context, enableAudio = enableAudio)
     private var lastX = 0f
     private var manualOffset = 0f
     private var userInteracting = false

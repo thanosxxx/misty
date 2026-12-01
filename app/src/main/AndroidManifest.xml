@@ -15,7 +15,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar">
 
-        <!-- Interactive Sandbox & Setup Screen -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -25,7 +24,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Native Android Screensaver (DreamService) -->
         <service
             android:name=".ParallaxDreamService"
             android:exported="true"
@@ -40,7 +38,6 @@
                 android:resource="@xml/dream" />
         </service>
 
-        <!-- Native Android Live Wallpaper Service -->
         <service
             android:name=".ParallaxWallpaperService"
             android:exported="true"

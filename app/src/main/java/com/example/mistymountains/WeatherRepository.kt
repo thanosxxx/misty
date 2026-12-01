@@ -12,9 +12,12 @@ import kotlin.concurrent.thread
 
 enum class SceneMode(val id: String, val label: String) {
     LIVE("live", "Live Weather"),
-    CLOUDY("cloudy", "Cloudy Day (Default)"),
-    SUNNY("sunny", "Sunny Day"),
-    NIGHT("night", "Night");
+    CLOUDY("cloudy", "Cloudy (Default)"),
+    SUNNY("sunny", "Sunny"),
+    NIGHT("night", "Night"),
+    RAIN("rain", "Rain"),
+    STORM("storm", "Storm & Thunder"),
+    SNOW("snow", "Snow");
 
     companion object {
         fun fromId(id: String?): SceneMode =
@@ -22,11 +25,20 @@ enum class SceneMode(val id: String, val label: String) {
     }
 }
 
+enum class PrecipitationType {
+    NONE,
+    RAIN,
+    STORM,
+    SNOW
+}
+
 data class WeatherState(
     val mode: SceneMode,
     val windKmh: Float,
     val isNight: Boolean,
     val isSunny: Boolean,
+    val isOvercast: Boolean,
+    val precipitation: PrecipitationType,
     val statusText: String
 )
 
@@ -34,13 +46,13 @@ object WeatherRepository {
     private const val PREFS = "misty_weather_prefs"
     private const val KEY_MODE = "scene_mode"
     private const val KEY_WIND = "wind_kmh"
+    private const val KEY_THUNDER_SOUND = "thunder_sound_enabled"
     private const val KEY_LIVE_IS_DAY = "live_is_day"
     private const val KEY_LIVE_CODE = "live_code"
     private const val KEY_LIVE_WIND = "live_wind"
     private const val KEY_LAST_FETCH_MS = "last_fetch_ms"
     private const val KEY_STATUS = "status_text"
 
-    // Default fallback coordinates (Athens, Greece) if coarse location isn't granted
     private const val DEFAULT_LAT = 37.9838
     private const val DEFAULT_LON = 23.7275
 
@@ -68,6 +80,18 @@ object WeatherRepository {
             .apply()
     }
 
+    fun isThunderSoundEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_THUNDER_SOUND, true)
+    }
+
+    fun setThunderSoundEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_THUNDER_SOUND, enabled)
+            .apply()
+    }
+
     fun getEffectiveWeather(context: Context): WeatherState {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val mode = getSelectedMode(context)
@@ -79,6 +103,8 @@ object WeatherRepository {
                 windKmh = manualWind,
                 isNight = false,
                 isSunny = false,
+                isOvercast = false,
+                precipitation = PrecipitationType.NONE,
                 statusText = "Simulated: Cloudy Day • Wind ${manualWind.toInt()} km/h"
             )
             SceneMode.SUNNY -> WeatherState(
@@ -86,6 +112,8 @@ object WeatherRepository {
                 windKmh = manualWind,
                 isNight = false,
                 isSunny = true,
+                isOvercast = false,
+                precipitation = PrecipitationType.NONE,
                 statusText = "Simulated: Sunny Sky • Wind ${manualWind.toInt()} km/h"
             )
             SceneMode.NIGHT -> WeatherState(
@@ -93,7 +121,42 @@ object WeatherRepository {
                 windKmh = manualWind,
                 isNight = true,
                 isSunny = false,
+                isOvercast = false,
+                precipitation = PrecipitationType.NONE,
                 statusText = "Simulated: Night • Wind ${manualWind.toInt()} km/h"
+            )
+            SceneMode.RAIN -> {
+                val effectiveWind = maxOf(manualWind, 18f)
+                WeatherState(
+                    mode = mode,
+                    windKmh = effectiveWind,
+                    isNight = false,
+                    isSunny = false,
+                    isOvercast = true,
+                    precipitation = PrecipitationType.RAIN,
+                    statusText = "Simulated: Rain • Wind ${effectiveWind.toInt()} km/h"
+                )
+            }
+            SceneMode.STORM -> {
+                val effectiveWind = maxOf(manualWind, 34f)
+                WeatherState(
+                    mode = mode,
+                    windKmh = effectiveWind,
+                    isNight = false,
+                    isSunny = false,
+                    isOvercast = true,
+                    precipitation = PrecipitationType.STORM,
+                    statusText = "Simulated: Thunderstorm • Wind ${effectiveWind.toInt()} km/h"
+                )
+            }
+            SceneMode.SNOW -> WeatherState(
+                mode = mode,
+                windKmh = manualWind,
+                isNight = false,
+                isSunny = false,
+                isOvercast = true,
+                precipitation = PrecipitationType.SNOW,
+                statusText = "Simulated: Snowfall • Wind ${manualWind.toInt()} km/h"
             )
             SceneMode.LIVE -> {
                 val isDay = prefs.getInt(KEY_LIVE_IS_DAY, 1) == 1
@@ -101,13 +164,23 @@ object WeatherRepository {
                 val liveWind = prefs.getFloat(KEY_LIVE_WIND, 12f)
                 val status = prefs.getString(KEY_STATUS, "Live: Partly Cloudy • ${liveWind.toInt()} km/h")
                     ?: "Live Weather"
-                // WMO codes 0 and 1 = Clear / Mainly clear (Sunny)
+
+                val precip = when (code) {
+                    in 51..67, in 80..82 -> PrecipitationType.RAIN
+                    in 71..77, in 85..86 -> PrecipitationType.SNOW
+                    in 95..99 -> PrecipitationType.STORM
+                    else -> PrecipitationType.NONE
+                }
                 val sunny = isDay && (code == 0 || code == 1)
+                val overcast = (code == 3) || (code in 45..48) || (precip != PrecipitationType.NONE)
+
                 WeatherState(
                     mode = mode,
                     windKmh = liveWind,
                     isNight = !isDay,
                     isSunny = sunny,
+                    isOvercast = overcast,
+                    precipitation = precip,
                     statusText = status
                 )
             }
@@ -118,7 +191,6 @@ object WeatherRepository {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastFetch = prefs.getLong(KEY_LAST_FETCH_MS, 0L)
         val now = System.currentTimeMillis()
-        // Poll at most once every 30 minutes unless forced by user tap
         if (!force && (now - lastFetch) < 30 * 60 * 1000L) {
             onComplete?.invoke()
             return
@@ -186,8 +258,8 @@ object WeatherRepository {
     }
 
     private fun describeWmoCode(code: Int, isDay: Boolean): String {
-        if (!isDay) return "Night"
-        return when (code) {
+        val timePrefix = if (isDay) "" else "Night • "
+        val base = when (code) {
             0 -> "Clear Sky"
             1 -> "Mainly Sunny"
             2 -> "Partly Cloudy"
@@ -198,5 +270,6 @@ object WeatherRepository {
             in 95..99 -> "Thunderstorm"
             else -> "Cloudy"
         }
+        return timePrefix + base
     }
 }
