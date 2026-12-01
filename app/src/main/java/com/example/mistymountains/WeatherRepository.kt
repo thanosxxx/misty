@@ -272,4 +272,9 @@ object WeatherRepository {
         }
         return timePrefix + base
     }
+
+    private fun isClockNight(): Boolean {
+    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    return hour >= 20 || hour < 6
+}
 }
