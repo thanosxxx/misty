@@ -58,7 +58,7 @@ object ThunderSoundPlayer {
                 }
 
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_AMBIENT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 val format = AudioFormat.Builder()
