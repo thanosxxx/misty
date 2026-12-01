@@ -60,7 +60,11 @@ object WeatherRepository {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return SceneMode.fromId(prefs.getString(KEY_MODE, SceneMode.CLOUDY.id))
     }
-
+    
+ private fun isClockNight(): Boolean {
+    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    return hour >= 20 || hour < 6
+}
     fun setSelectedMode(context: Context, mode: SceneMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -130,7 +134,7 @@ object WeatherRepository {
                 WeatherState(
                     mode = mode,
                     windKmh = effectiveWind,
-                    isNight = false,
+                    isNight = isClockNight(),
                     isSunny = false,
                     isOvercast = true,
                     precipitation = PrecipitationType.RAIN,
@@ -142,7 +146,7 @@ object WeatherRepository {
                 WeatherState(
                     mode = mode,
                     windKmh = effectiveWind,
-                    isNight = false,
+                    isNight = isClockNight(),
                     isSunny = false,
                     isOvercast = true,
                     precipitation = PrecipitationType.STORM,
@@ -152,7 +156,7 @@ object WeatherRepository {
             SceneMode.SNOW -> WeatherState(
                 mode = mode,
                 windKmh = manualWind,
-                isNight = false,
+                isNight = isClockNight(),
                 isSunny = false,
                 isOvercast = true,
                 precipitation = PrecipitationType.SNOW,
@@ -273,8 +277,5 @@ object WeatherRepository {
         return timePrefix + base
     }
 
-    private fun isClockNight(): Boolean {
-    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return hour >= 20 || hour < 6
-}
+   
 }
