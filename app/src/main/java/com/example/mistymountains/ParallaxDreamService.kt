@@ -12,6 +12,7 @@ class ParallaxDreamService : DreamService() {
         super.onAttachedToWindow()
         isInteractive = false
         isFullscreen = true
+        WeatherRepository.refreshIfStale(this, force = false)
         setContentView(ParallaxView(this, autoDrift = true))
     }
 }

@@ -28,11 +28,13 @@ class ParallaxWallpaperService : WallpaperService() {
             super.onCreate(surfaceHolder)
             setTouchEventsEnabled(true)
             renderer = ParallaxRenderer(this@ParallaxWallpaperService)
+            WeatherRepository.refreshIfStale(this@ParallaxWallpaperService, force = false)
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             if (visible) {
+                WeatherRepository.refreshIfStale(this@ParallaxWallpaperService, force = false)
                 requestNextFrame()
             } else {
                 choreographer.removeFrameCallback(this)

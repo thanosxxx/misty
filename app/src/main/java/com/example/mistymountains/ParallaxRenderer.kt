@@ -8,7 +8,7 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
-class ParallaxRenderer(context: Context) {
+class ParallaxRenderer(private val context: Context) {
 
     private data class TreeSpec(
         val resId: Int,
@@ -48,22 +48,31 @@ class ParallaxRenderer(context: Context) {
     private val treeBitmaps: List<Bitmap>
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val cloudPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        alpha = 250
-    }
+    private val cloudPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val lakeCrossfadePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val groundFillPaint = Paint().apply {
-        color = Color.parseColor("#8A795D")
-    }
+    private val groundFillPaint = Paint()
+
+    // ColorMatrix filters for Night and Sunny lighting simulation
+    private val nightFilter: ColorMatrixColorFilter
+    private val sunnyFilter: ColorMatrixColorFilter
+
+    // Smoothly interpolated atmosphere values
+    private var nightFactor = 0f      // 0.0 = day, 1.0 = night
+    private var sunnyFactor = 0f      // 0.0 = cloudy/default, 1.0 = sunny
+    private var smoothedWindKmh = 14f
+
+    // Accumulated continuous phases (prevents jumps when wind speed changes!)
+    private var cloudScrollPx = 0f
+    private var lakePhase = 0.0
+    private var windPhase = 0.0
 
     private val startTimeMs = System.currentTimeMillis()
     private var lastFrameMs = startTimeMs
+    private var lastWeatherCheckMs = 0L
+    private var cachedWeather = WeatherRepository.getEffectiveWeather(context)
 
     var targetOffset = 0f
     private var currentOffset = 0f
-
-    // Drifting clouds state
-    private var cloudScrollPx = 0f
 
     // Randomly flying bird state
     private var birdX = 0.52f
@@ -75,7 +84,6 @@ class ParallaxRenderer(context: Context) {
     private var birdFacingRight = true
     private var nextBirdRetargetMs = startTimeMs + 3500L
 
-    // Cached layout geometry
     private var lastW = -1
     private var lastH = -1
     private var bgRect = RectF()
@@ -97,6 +105,26 @@ class ParallaxRenderer(context: Context) {
         birdBitmap = BitmapFactory.decodeResource(context.resources, R.drawable.sprite_bird, opts)
         lakeFrames = lakeFrameIds.map { BitmapFactory.decodeResource(context.resources, it, opts) }
         treeBitmaps = treeSpecs.map { BitmapFactory.decodeResource(context.resources, it.resId, opts) }
+
+        // 1. Night Filter: cool indigo moonlight tint, deeper shadows, muted warmth
+        val nightMatrix = ColorMatrix(floatArrayOf(
+            0.34f, 0.06f, 0.10f, 0f, -14f,
+            0.05f, 0.42f, 0.14f, 0f, -10f,
+            0.12f, 0.20f, 0.68f, 0f,  12f,
+            0f,    0f,    0f,    1f,   0f
+        ))
+        nightFilter = ColorMatrixColorFilter(nightMatrix)
+
+        // 2. Sunny Filter: warm golden sunlight boost, higher saturation & brightness
+        val sunnySat = ColorMatrix().apply { setSaturation(1.26f) }
+        val sunnyWarm = ColorMatrix(floatArrayOf(
+            1.12f, 0f,    0f,    0f,  12f,
+            0f,    1.07f, 0f,    0f,   8f,
+            0f,    0f,    0.94f, 0f,  -4f,
+            0f,    0f,    0f,    1f,   0f
+        ))
+        sunnyWarm.preConcat(sunnySat)
+        sunnyFilter = ColorMatrixColorFilter(sunnyWarm)
     }
 
     private fun updateGeometry(width: Int, height: Int) {
@@ -145,6 +173,45 @@ class ParallaxRenderer(context: Context) {
         lastFrameMs = nowMs
         val elapsedSec = (nowMs - startTimeMs) / 1000.0
 
+        // Refresh cached weather state from SharedPreferences twice per second
+        if (nowMs - lastWeatherCheckMs > 400L) {
+            lastWeatherCheckMs = nowMs
+            cachedWeather = WeatherRepository.getEffectiveWeather(context)
+            if (cachedWeather.mode == SceneMode.LIVE) {
+                WeatherRepository.refreshIfStale(context, force = false)
+            }
+        }
+
+        // Smoothly transition atmosphere parameters
+        val targetNight = if (cachedWeather.isNight) 1f else 0f
+        val targetSunny = if (cachedWeather.isSunny) 1f else 0f
+        nightFactor += (targetNight - nightFactor) * (dt * 3.0f)
+        sunnyFactor += (targetSunny - sunnyFactor) * (dt * 3.0f)
+        smoothedWindKmh += (cachedWeather.windKmh - smoothedWindKmh) * (dt * 2.5f)
+
+        // Normalized wind factor: 0.0 (calm 0 km/h) -> 1.0 (breezy 15 km/h) -> 3.0 (gale 45+ km/h)
+        val windFactor = (smoothedWindKmh / 15f).coerceIn(0.05f, 3.2f)
+
+        // Advance continuous wind-driven phases smoothly
+        windPhase += dt * (0.65 + windFactor * 1.15)
+        lakePhase += dt * (1.8 + windFactor * 3.4)
+
+        // Choose active ColorMatrix filter (Night > Sunny > Default Cloudy)
+        val activeFilter: ColorFilter? = when {
+            nightFactor > 0.5f -> nightFilter
+            sunnyFactor > 0.5f -> sunnyFilter
+            else -> null
+        }
+        paint.colorFilter = activeFilter
+        lakeCrossfadePaint.colorFilter = activeFilter
+
+        // Adjust bottom earth fill strip to match Night / Sunny / Default palette
+        groundFillPaint.color = when {
+            nightFactor > 0.5f -> Color.parseColor("#2A3240")
+            sunnyFactor > 0.5f -> Color.parseColor("#9B8662")
+            else -> Color.parseColor("#8A795D")
+        }
+
         val desired = if (autoDrift) {
             sin(elapsedSec * 0.22).toFloat() * 0.85f
         } else {
@@ -168,28 +235,44 @@ class ParallaxRenderer(context: Context) {
         canvas.drawBitmap(bgBitmap, null, bgRect, paint)
         canvas.restore()
 
-        // 2. Mountain-Free Extracted Clouds Drifting with the Wind
-        drawDriftingClouds(canvas, dt, bgShift * 1.12f)
+        // 2. Drifting Clouds (fades out completely when Sunny mode is active!)
+        drawDriftingClouds(canvas, dt, bgShift * 1.12f, windFactor, activeFilter)
 
-        // 3. Randomly Flying Bird (using user's provided bird sprite)
+        // 3. Randomly Flying Bird
         updateAndDrawBird(canvas, width, height, nowMs, dt, elapsedSec, bgShift * 1.24f)
 
-        // 4. Middle Layer: Mountain Peak + GIF-like Rippling Lake Sprite Sitting Strictly on the Water
-        drawMidLayerWithAnimatedLake(canvas, midShift, elapsedSec)
+        // 4. Middle Layer: Mountain Peak + Wind-Driven Rippling Lake Sprite
+        drawMidLayerWithAnimatedLake(canvas, midShift)
 
         // Warm parchment earth strip at bottom
         canvas.drawRect(0f, height * 0.91f, width.toFloat(), height.toFloat(), groundFillPaint)
 
-        // 5. Foreground Layer: Cobblestone Hill + Wind-Swaying Pine Trees
-        drawForegroundWithSwayingTrees(canvas, fgShift, elapsedSec)
+        // 5. Foreground Layer: Cobblestone Hill + Wind-Force Swaying Pine Trees
+        drawForegroundWithSwayingTrees(canvas, fgShift, windFactor)
 
         return true
     }
 
-    private fun drawDriftingClouds(canvas: Canvas, dt: Float, parallaxShift: Float) {
+    private fun drawDriftingClouds(
+        canvas: Canvas,
+        dt: Float,
+        parallaxShift: Float,
+        windFactor: Float,
+        activeFilter: ColorFilter?
+    ) {
+        // Remove running clouds smoothly when sunnyFactor -> 1.0
+        val cloudVisibility = (1f - sunnyFactor).coerceIn(0f, 1f)
         val cloudW = bgRect.width()
         val cloudH = bgRect.height() * (cloudsBitmap.height.toFloat() / bgBitmap.height.toFloat())
-        cloudScrollPx = (cloudScrollPx + dt * 24f) % cloudW
+
+        // Cloud speed scales directly with wind force
+        val speedPxPerSec = 10f + windFactor * 22f
+        cloudScrollPx = (cloudScrollPx + dt * speedPxPerSec) % cloudW
+
+        if (cloudVisibility <= 0.01f) return
+
+        cloudPaint.colorFilter = activeFilter
+        cloudPaint.alpha = (250f * cloudVisibility).toInt().coerceIn(0, 255)
 
         val topY = bgRect.top
         val baseX = bgRect.left + parallaxShift + cloudScrollPx
@@ -200,14 +283,12 @@ class ParallaxRenderer(context: Context) {
         canvas.drawBitmap(cloudsBitmap, null, dst2, cloudPaint)
     }
 
-    private fun drawMidLayerWithAnimatedLake(canvas: Canvas, midShift: Float, elapsedSec: Double) {
+    private fun drawMidLayerWithAnimatedLake(canvas: Canvas, midShift: Float) {
         canvas.save()
         canvas.translate(midShift, 0f)
 
-        // Base mid-layer image
         canvas.drawBitmap(midBitmap, null, midRect, paint)
 
-        // GIF-like looping lake animation anchored directly onto the lake surface coordinates
         val mw = midRect.width()
         val mh = midRect.height()
         val lakeDst = RectF(
@@ -217,8 +298,8 @@ class ParallaxRenderer(context: Context) {
             midRect.top + mh * 0.86881f
         )
 
-        // Cycle smoothly through the 6 pre-rendered lake frames (~4.5 frames/sec with smooth frame blend)
-        val framePos = (elapsedSec * 4.5) % lakeFrames.size
+        // Lake wave frame cycle speed scales directly with wind force via lakePhase
+        val framePos = lakePhase % lakeFrames.size
         val idxA = framePos.toInt() % lakeFrames.size
         val idxB = (idxA + 1) % lakeFrames.size
         val frac = (framePos - idxA).toFloat()
@@ -281,7 +362,6 @@ class ParallaxRenderer(context: Context) {
         canvas.save()
         canvas.translate(screenX, screenY)
         canvas.rotate(bankAngle)
-        // User's sprite_bird.png faces right by default; flip horizontally when flying left
         val dirScaleX = if (birdFacingRight) 1f else -1f
         canvas.scale(dirScaleX, flapStretchY)
 
@@ -290,13 +370,17 @@ class ParallaxRenderer(context: Context) {
         canvas.restore()
     }
 
-    private fun drawForegroundWithSwayingTrees(canvas: Canvas, fgShift: Float, elapsedSec: Double) {
+    private fun drawForegroundWithSwayingTrees(canvas: Canvas, fgShift: Float, windFactor: Float) {
         canvas.save()
         canvas.translate(fgShift, 0f)
 
         canvas.drawBitmap(fgGroundBitmap, null, fgRect, paint)
 
-        val gustEnvelope = (0.55 + 0.45 * sin(elapsedSec * 0.37) * cos(elapsedSec * 0.23)).toFloat()
+        // Wind force controls both steady lean and gust sway amplitude
+        val steadyLeanDeg = (windFactor - 0.3f).coerceAtLeast(0f) * 2.2f
+        val gustEnvelope = (0.60 + 0.40 * sin(windPhase * 0.31) * cos(windPhase * 0.19)).toFloat()
+        val maxSwayDeg = (0.6f + windFactor * 2.6f).coerceIn(0.4f, 8.5f)
+
         val fgW = fgRect.width()
         val fgH = fgRect.height()
 
@@ -312,9 +396,9 @@ class ParallaxRenderer(context: Context) {
             val pivotX = fgRect.left + spec.anchorXRatio * fgW
             val pivotY = fgRect.top + spec.anchorYRatio * fgH
 
-            val primarySway = sin(elapsedSec * 1.35 * spec.freqScale + spec.phaseOffset).toFloat()
-            val flutter = sin(elapsedSec * 3.1 * spec.freqScale + spec.phaseOffset * 1.7f).toFloat() * 0.25f
-            val swayAngleDeg = (primarySway + flutter) * 2.4f * gustEnvelope
+            val primarySway = sin(windPhase * spec.freqScale + spec.phaseOffset).toFloat()
+            val flutter = sin(windPhase * 2.3 * spec.freqScale + spec.phaseOffset * 1.7f).toFloat() * 0.25f
+            val swayAngleDeg = steadyLeanDeg + (primarySway + flutter) * maxSwayDeg * gustEnvelope
 
             canvas.save()
             canvas.rotate(swayAngleDeg, pivotX, pivotY)
